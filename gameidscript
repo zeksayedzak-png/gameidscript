@@ -1,0 +1,511 @@
+-- ================================================
+-- 🔥 ROBUX GAMEPASS DETECTOR - MOBILE EDITION
+-- 💰 يكتشف فقط Gamepasses التي تطلب Robux
+-- 📱 يعمل على: loadstring(game:HttpGet(""))()
+-- 🎯 يحافظ على نفس الشكل مع محتوى مختلف
+-- ================================================
+
+local Players = game:GetService("Players")
+local MarketplaceService = game:GetService("MarketplaceService")
+local HttpService = game:GetService("HttpService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local plr = Players.LocalPlayer
+
+print("💰 تحميل كاشف Gamepasses المدفوعة...")
+
+-- 🔧 إعدادات الماسح الضوئي
+local SCANNER_CONFIG = {
+    SessionID = "RGPD_" .. HttpService:GenerateGUID():sub(1, 8),
+    StartTime = os.time(),
+    MobileMode = true,
+    MaxScanTime = 120 -- ثانيتين كحد أقصى
+}
+
+-- 📊 قاعدة بيانات Gamepasses المدفوعة
+local PAID_GAMEPASSES = {}
+local SCAN_RESULTS = {
+    totalScanned = 0,
+    paidFound = 0,
+    freeFound = 0
+}
+
+-- 🎯 دالة استخراج Gamepass ID من أي كائن
+local function EXTRACT_GAMEPASS_ID(obj)
+    local gamepassId = nil
+    
+    -- طريقة 1: من Attributes
+    local attributes = {"GamePassId", "GamepassId", "PassId", "ProductId", "AssetId"}
+    for _, attr in pairs(attributes) do
+        gamepassId = gamepassId or obj:GetAttribute(attr)
+    end
+    
+    -- طريقة 2: من الاسم (أنماط رقمية)
+    if not gamepassId then
+        local name = obj.Name
+        local idMatch = name:match("%d%d%d%d%d%d+") -- 6+ أرقام
+        if idMatch then
+            gamepassId = tonumber(idMatch)
+        end
+    end
+    
+    -- طريقة 3: من StringValue/Coded
+    if not gamepassId and obj:IsA("StringValue") then
+        local value = obj.Value
+        local idMatch = value:match("%d%d%d%d%d%d+")
+        if idMatch then
+            gamepassId = tonumber(idMatch)
+        end
+    end
+    
+    -- طريقة 4: من IntValue/NumberValue
+    if not gamepassId and (obj:IsA("IntValue") or obj:IsA("NumberValue")) then
+        if obj.Value >= 100000 then -- Gamepass IDs عادة تكون كبيرة
+            gamepassId = obj.Value
+        end
+    end
+    
+    return gamepassId
+end
+
+-- 💰 دالة التحقق إذا Gamepass مدفوع
+local function CHECK_IF_PAID(gamepassId)
+    local info = {
+        isPaid = false,
+        robux = 0,
+        name = "Unknown",
+        description = ""
+    }
+    
+    -- محاولة الحصول على معلومات من MarketplaceService
+    local success, productInfo = pcall(function()
+        return MarketplaceService:GetProductInfo(gamepassId)
+    end)
+    
+    if success and productInfo then
+        info.name = productInfo.Name or "Unknown"
+        info.robux = productInfo.PriceInRobux or 0
+        info.description = productInfo.Description or ""
+        info.isPaid = info.robux > 0
+    else
+        -- إذا فشل API، نبحث عن دلائل السعر في الكود
+        info.name = "Gamepass_" .. gamepassId
+        
+        -- البحث في الكود عن السعر
+        local pricePatterns = {
+            "price%s*[:=]%s*(%d+)",
+            "robux%s*[:=]%s*(%d+)",
+            "cost%s*[:=]%s*(%d+)",
+            "(%d+)%s*robux",
+            "(%d+)%s*R$"
+        }
+        
+        -- مسح بسيط للكود
+        for _, script in pairs(game:GetDescendants()) do
+            if script:IsA("Script") or script:IsA("ModuleScript") then
+                local source = script.Source
+                for _, pattern in pairs(pricePatterns) do
+                    local price = source:match(pattern)
+                    if price then
+                        info.robux = tonumber(price) or 0
+                        info.isPaid = info.robux > 0
+                        break
+                    end
+                end
+                if info.robux > 0 then break end
+            end
+        end
+    end
+    
+    return info
+end
+
+-- 🔍 الماسح الضوئي الرئيسي
+local function SCAN_FOR_PAID_GAMEPASSES()
+    PAID_GAMEPASSES = {}
+    SCAN_RESULTS = {totalScanned = 0, paidFound = 0, freeFound = 0}
+    
+    print("🔍 بدء المسح الضوئي للـ Gamepasses المدفوعة...")
+    
+    -- أماكن البحث
+    local scanLocations = {
+        ReplicatedStorage,
+        game:GetService("ServerScriptService"),
+        game:GetService("ServerStorage"),
+        workspace,
+        game:GetService("Lighting"),
+        game:GetService("StarterPack"),
+        game:GetService("StarterGui"),
+        plr:FindFirstChild("PlayerGui") or plr.PlayerGui
+    }
+    
+    local startTime = os.time()
+    
+    for _, location in pairs(scanLocations) do
+        -- تحقق من الوقت (للهاتف)
+        if os.time() - startTime > SCANNER_CONFIG.MaxScanTime then
+            print("⏰ وقت المسح انتهى - مخصص للهاتف")
+            break
+        end
+        
+        pcall(function()
+            for _, obj in pairs(location:GetDescendants()) do
+                SCAN_RESULTS.totalScanned = SCAN_RESULTS.totalScanned + 1
+                
+                -- استخراج Gamepass ID
+                local gamepassId = EXTRACT_GAMEPASS_ID(obj)
+                
+                if gamepassId and gamepassId >= 100000 then
+                    -- التحقق إذا كان مدفوعاً
+                    local gamepassInfo = CHECK_IF_PAID(gamepassId)
+                    
+                    if gamepassInfo.isPaid then
+                        SCAN_RESULTS.paidFound = SCAN_RESULTS.paidFound + 1
+                        
+                        table.insert(PAID_GAMEPASSES, {
+                            id = gamepassId,
+                            name = gamepassInfo.name,
+                            price = gamepassInfo.robux,
+                            location = obj:GetFullName(),
+                            type = obj.ClassName,
+                            discovered = os.time(),
+                            description = gamepassInfo.description
+                        })
+                        
+                        print(string.format(
+                            "💰 عُثر على: %s\n   🎯 ID: %d | 💸 السعر: %d Robux",
+                            gamepassInfo.name,
+                            gamepassId,
+                            gamepassInfo.robux
+                        ))
+                    else
+                        SCAN_RESULTS.freeFound = SCAN_RESULTS.freeFound + 1
+                    end
+                end
+                
+                -- تأخير صغير لعدم إرهاق الهاتف
+                if SCAN_RESULTS.totalScanned % 50 == 0 then
+                    task.wait(0.01)
+                end
+            end
+        end)
+    end
+    
+    -- فرز النتائج حسب السعر (من الأعلى للأقل)
+    table.sort(PAID_GAMEPASSES, function(a, b)
+        return a.price > b.price
+    end)
+    
+    return PAID_GAMEPASSES
+end
+
+-- 🎨 الواجهة - نفس الشكل مع محتوى مختلف
+local function CREATE_ROBUX_SCANNER_UI()
+    -- تنظيف الواجهة القديمة
+    if plr.PlayerGui:FindFirstChild("RobuxScannerUI") then
+        plr.PlayerGui.RobuxScannerUI:Destroy()
+    end
+    
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "RobuxScannerUI"
+    gui.ResetOnSpawn = false
+    gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    gui.Parent = plr.PlayerGui
+    
+    -- 🎨 الإطار الرئيسي (نفس التصميم)
+    local main = Instance.new("Frame")
+    main.Size = UDim2.new(0.98, 0, 0.96, 0)
+    main.Position = UDim2.new(0.01, 0, 0.02, 0)
+    main.BackgroundColor3 = Color3.fromRGB(15, 10, 20)
+    main.BorderSizePixel = 4
+    main.BorderColor3 = Color3.fromRGB(0, 150, 255) -- تغيير اللون لـ Robux
+    main.Active = true
+    main.Draggable = true
+    main.Parent = gui
+    
+    -- العنوان
+    local title = Instance.new("TextLabel")
+    title.Text = "💰 ROBBUX GAMEPASS DETECTOR"
+    title.Size = UDim2.new(1, 0, 0.06, 0)
+    title.BackgroundColor3 = Color3.fromRGB(0, 100, 200)
+    title.TextColor3 = Color3.new(1, 1, 1)
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 14
+    title.Parent = main
+    
+    -- زر المسح الضوئي
+    local scanBtn = Instance.new("TextButton")
+    scanBtn.Name = "ScanButton"
+    scanBtn.Text = "🔍 بدء مسح Gamepasses المدفوعة"
+    scanBtn.Size = UDim2.new(0.96, 0, 0.06, 0)
+    scanBtn.Position = UDim2.new(0.02, 0, 0.07, 0)
+    scanBtn.BackgroundColor3 = Color3.fromRGB(200, 150, 0) -- لون Robux
+    scanBtn.TextColor3 = Color3.new(1, 1, 1)
+    scanBtn.Font = Enum.Font.GothamBold
+    scanBtn.TextSize = 12
+    scanBtn.Parent = main
+    
+    -- إطار عرض النتائج
+    local resultsFrame = Instance.new("ScrollingFrame")
+    resultsFrame.Name = "ResultsFrame"
+    resultsFrame.Size = UDim2.new(0.96, 0, 0.75, 0)
+    resultsFrame.Position = UDim2.new(0.02, 0, 0.14, 0)
+    resultsFrame.BackgroundColor3 = Color3.fromRGB(25, 20, 30)
+    resultsFrame.BorderSizePixel = 1
+    resultsFrame.BorderColor3 = Color3.fromRGB(50, 50, 50)
+    resultsFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
+    resultsFrame.ScrollBarThickness = 8
+    resultsFrame.ScrollBarImageColor3 = Color3.fromRGB(200, 150, 0)
+    resultsFrame.Visible = false
+    resultsFrame.Parent = main
+    
+    -- إحصائيات المسح
+    local statsLabel = Instance.new("TextLabel")
+    statsLabel.Name = "StatsLabel"
+    statsLabel.Text = "📊 انتظر بدء المسح..."
+    statsLabel.Size = UDim2.new(0.96, 0, 0.06, 0)
+    statsLabel.Position = UDim2.new(0.02, 0, 0.07 + 0.75 + 0.02, 0)
+    statsLabel.BackgroundColor3 = Color3.fromRGB(40, 40, 60)
+    statsLabel.TextColor3 = Color3.new(1, 1, 1)
+    statsLabel.Font = Enum.Font.Gotham
+    statsLabel.TextSize = 11
+    statsLabel.Parent = main
+    
+    -- زر النسخ
+    local copyBtn = Instance.new("TextButton")
+    copyBtn.Name = "CopyButton"
+    copyBtn.Text = "📋 نسخ جميع النتائج"
+    copyBtn.Size = UDim2.new(0.96, 0, 0.06, 0)
+    copyBtn.Position = UDim2.new(0.02, 0, 0.07 + 0.75 + 0.02 + 0.06 + 0.02, 0)
+    copyBtn.BackgroundColor3 = Color3.fromRGB(0, 150, 100)
+    copyBtn.TextColor3 = Color3.new(1, 1, 1)
+    copyBtn.Font = Enum.Font.GothamBold
+    copyBtn.TextSize = 12
+    copyBtn.Visible = false
+    copyBtn.Parent = main
+    
+    -- زر الإغلاق
+    local closeBtn = Instance.new("TextButton")
+    closeBtn.Text = "✕ إغلاق"
+    closeBtn.Size = UDim2.new(0.12, 0, 0.05, 0)
+    closeBtn.Position = UDim2.new(0.86, 0, 0.005, 0)
+    closeBtn.BackgroundColor3 = Color3.fromRGB(200, 0, 0)
+    closeBtn.TextColor3 = Color3.new(1, 1, 1)
+    closeBtn.Font = Enum.Font.GothamBold
+    closeBtn.TextSize = 11
+    closeBtn.Parent = main
+    
+    -- ===== الوظائف =====
+    
+    local function DISPLAY_RESULTS()
+        resultsFrame:ClearAllChildren()
+        resultsFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
+        
+        if #PAID_GAMEPASSES == 0 then
+            local noResults = Instance.new("TextLabel")
+            noResults.Text = "❌ لم يتم العثور على Gamepasses مدفوعة"
+            noResults.Size = UDim2.new(0.94, 0, 0, 50)
+            noResults.Position = UDim2.new(0.03, 0, 0, 10)
+            noResults.BackgroundColor3 = Color3.fromRGB(60, 40, 40)
+            noResults.TextColor3 = Color3.new(1, 1, 1)
+            noResults.Font = Enum.Font.Gotham
+            noResults.TextSize = 12
+            noResults.Parent = resultsFrame
+            
+            resultsFrame.CanvasSize = UDim2.new(0, 0, 0, 70)
+            return
+        end
+        
+        local yOffset = 10
+        
+        for _, pass in pairs(PAID_GAMEPASSES) do
+            -- إطار Gamepass
+            local passFrame = Instance.new("Frame")
+            passFrame.Size = UDim2.new(0.94, 0, 0, 100)
+            passFrame.Position = UDim2.new(0.03, 0, 0, yOffset)
+            passFrame.BackgroundColor3 = Color3.fromRGB(30, 25, 40)
+            passFrame.BorderSizePixel = 2
+            passFrame.BorderColor3 = Color3.fromRGB(200, 150, 0)
+            
+            -- اسم Gamepass
+            local nameLabel = Instance.new("TextLabel")
+            nameLabel.Text = "🎮 " .. pass.name
+            nameLabel.Size = UDim2.new(0.9, 0, 0.3, 0)
+            nameLabel.Position = UDim2.new(0.05, 0, 0.05, 0)
+            nameLabel.BackgroundTransparency = 1
+            nameLabel.TextColor3 = Color3.new(1, 1, 1)
+            nameLabel.Font = Enum.Font.GothamBold
+            nameLabel.TextSize = 12
+            nameLabel.TextXAlignment = Enum.TextXAlignment.Left
+            nameLabel.Parent = passFrame
+            
+            -- ID والسعر
+            local infoLabel = Instance.new("TextLabel")
+            infoLabel.Text = string.format(
+                "🎯 ID: %d\n💸 السعر: %d Robux",
+                pass.id,
+                pass.price
+            )
+            infoLabel.Size = UDim2.new(0.9, 0, 0.5, 0)
+            infoLabel.Position = UDim2.new(0.05, 0, 0.35, 0)
+            infoLabel.BackgroundTransparency = 1
+            infoLabel.TextColor3 = Color3.fromRGB(200, 200, 100)
+            infoLabel.Font = Enum.Font.Gotham
+            infoLabel.TextSize = 11
+            infoLabel.TextXAlignment = Enum.TextXAlignment.Left
+            infoLabel.TextYAlignment = Enum.TextYAlignment.Top
+            infoLabel.Parent = passFrame
+            
+            -- الموقع
+            local locationLabel = Instance.new("TextLabel")
+            locationLabel.Text = "📍 " .. pass.location
+            locationLabel.Size = UDim2.new(0.9, 0, 0.2, 0)
+            locationLabel.Position = UDim2.new(0.05, 0, 0.8, 0)
+            locationLabel.BackgroundTransparency = 1
+            locationLabel.TextColor3 = Color3.fromRGB(150, 150, 200)
+            locationLabel.Font = Enum.Font.Gotham
+            locationLabel.TextSize = 9
+            locationLabel.TextXAlignment = Enum.TextXAlignment.Left
+            locationLabel.TextYAlignment = Enum.TextYAlignment.Top
+            locationLabel.Parent = passFrame
+            
+            passFrame.Parent = resultsFrame
+            yOffset = yOffset + 110
+        end
+        
+        resultsFrame.CanvasSize = UDim2.new(0, 0, 0, yOffset + 10)
+    end
+    
+    -- زر المسح الضوئي
+    scanBtn.MouseButton1Click:Connect(function()
+        if scanBtn.Text:find("جاري") then return end
+        
+        scanBtn.Text = "⏳ جاري المسح... (120 ثانية كحد أقصى)"
+        scanBtn.BackgroundColor3 = Color3.fromRGB(255, 150, 0)
+        statsLabel.Text = "🔍 يبدأ المسح... الرجاء الانتظار"
+        
+        task.spawn(function()
+            local scanResults = SCAN_FOR_PAID_GAMEPASSES()
+            
+            -- عرض النتائج
+            DISPLAY_RESULTS()
+            resultsFrame.Visible = true
+            
+            -- تحديث الإحصائيات
+            statsLabel.Text = string.format(
+                "📊 النتائج:\n🔍 تم مسح %d عنصر | 💰 وجد %d مدفوع | 🆓 %d مجاني",
+                SCAN_RESULTS.totalScanned,
+                SCAN_RESULTS.paidFound,
+                SCAN_RESULTS.freeFound
+            )
+            
+            -- إظهار زر النسخ إذا وجدت نتائج
+            copyBtn.Visible = #PAID_GAMEPASSES > 0
+            
+            scanBtn.Text = "✅ اكتمل المسح - إعادة المسح"
+            scanBtn.BackgroundColor3 = Color3.fromRGB(0, 150, 0)
+        end)
+    end)
+    
+    -- زر نسخ النتائج
+    copyBtn.MouseButton1Click:Connect(function()
+        if #PAID_GAMEPASSES == 0 then return end
+        
+        local report = "💰 قائمة Gamepasses المدفوعة:\n"
+        report = report .. "=" .. string.rep("=", 50) .. "\n\n"
+        
+        for i, pass in pairs(PAID_GAMEPASSES) do
+            report = report .. string.format(
+                "%d. %s\n   🎯 ID: %d\n   💸 السعر: %d Robux\n   📍 الموقع: %s\n\n",
+                i,
+                pass.name,
+                pass.id,
+                pass.price,
+                pass.location
+            )
+        end
+        
+        report = report .. "=" .. string.rep("=", 50) .. "\n"
+        report = report .. string.format(
+            "📊 الإجمالي: %d Gamepass مدفوع | المسح: %d عنصر",
+            #PAID_GAMEPASSES,
+            SCAN_RESULTS.totalScanned
+        )
+        
+        -- محاولة النسخ إلى الحافظة (لوظيفة مستقبلية)
+        local reportValue = Instance.new("StringValue")
+        reportValue.Name = "RobuxGamepassesReport"
+        reportValue.Value = report
+        reportValue.Parent = plr
+        
+        copyBtn.Text = "✅ تم نسخ " .. #PAID_GAMEPASSES .. " نتيجة"
+        print("\n" .. string.rep("💰", 40))
+        print(report)
+        print(string.rep("💰", 40))
+        
+        task.wait(2)
+        copyBtn.Text = "📋 نسخ جميع النتائج"
+    end)
+    
+    -- زر الإغلاق
+    closeBtn.MouseButton1Click:Connect(function()
+        gui:Destroy()
+    end)
+    
+    return gui
+end
+
+-- 🚀 التشغيل التلقائي
+task.spawn(function()
+    task.wait(2) -- انتظار للتحميل
+    
+    CREATE_ROBUX_SCANNER_UI()
+    
+    -- إشعار تحميل
+    local notify = Instance.new("TextLabel")
+    notify.Text = "💰 Robux Gamepass Detector جاهز"
+    notify.Size = UDim2.new(0.8, 0, 0.05, 0)
+    notify.Position = UDim2.new(0.1, 0, 0, 0)
+    notify.BackgroundColor3 = Color3.fromRGB(200, 150, 0)
+    notify.TextColor3 = Color3.new(1, 1, 1)
+    notify.Font = Enum.Font.GothamBold
+    notify.Parent = plr.PlayerGui
+    
+    task.wait(3)
+    notify:Destroy()
+end)
+
+-- 📊 معلومات الإصدار
+print("\n" .. string.rep("💰", 40))
+print("🎮 ROBBUX GAMEPASS DETECTOR")
+print("📱 Mobile Compatible v1.0")
+print("🎯 يكتشف فقط Gamepasses المدفوعة")
+print("⏱️ وقت المسح: 120 ثانية كحد أقصى")
+print(string.rep("💰", 40))
+print("\n📱 للاستخدام على الهاتف:")
+print('loadstring(game:HttpGet("URL"))()')
+
+return {
+    StartScan = function()
+        return SCAN_FOR_PAID_GAMEPASSES()
+    end,
+    
+    GetResults = function()
+        return {
+            paid = PAID_GAMEPASSES,
+            stats = SCAN_RESULTS
+        }
+    end,
+    
+    GenerateReport = function()
+        local report = ""
+        for _, pass in pairs(PAID_GAMEPASSES) do
+            report = report .. string.format(
+                "🎮 %s | 🎯 %d | 💸 %d Robux\n",
+                pass.name,
+                pass.id,
+                pass.price
+            )
+        end
+        return report
+    end
+}
